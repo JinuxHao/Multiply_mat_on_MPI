@@ -433,4 +433,5 @@ FodyWeavers.xsd
 *.ps1
 *.sh
 *.csv
+*.pbs
 Makefile

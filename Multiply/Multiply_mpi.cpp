@@ -2,6 +2,7 @@
 #include "args_parser.h"
 
 #include <mpi.h>
+#include <omp.h>
 
 #include <algorithm>
 #include <exception>
@@ -19,16 +20,28 @@ static void Usage()
         << " --pathB <matrix_b> [--pathC <output_file>]\n"
         << "       multiply_mpi -h|--help\n"
         << "Rank 0 reads binary A and B and writes a text result (default: C.txt).\n"
+        << "Set OMP_NUM_THREADS to control OpenMP threads in each MPI process.\n"
         << "Example: mpiexec -n 4 ./multiply_mpi --pathA A.bin --pathB B.bin --pathC C.txt\n";
 }
 
 int main(int argc, char* argv[])
 {
-    // 初始化 MPI，获取当前进程编号和进程总数。
-    MPI_Init(&argc, &argv);
+    // 每个 MPI 进程内使用 OpenMP；所有 MPI 调用都由初始化 MPI 的主线程执行。
+    int provided = MPI_THREAD_SINGLE;
+    if (MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided) != MPI_SUCCESS) {
+        cerr << "error: failed to initialize MPI with thread support\n";
+        return 1;
+    }
+
     int rank, size;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &size);
+    if (provided < MPI_THREAD_FUNNELED) {
+        if (rank == 0)
+            cerr << "error: MPI runtime does not provide MPI_THREAD_FUNNELED support\n";
+        MPI_Abort(MPI_COMM_WORLD, 1);
+        return 1;
+    }
 	int inputStatus = 0; // 0: 未就绪，1: 就绪，2: 帮助
 
     // 由 0 号进程解析参数、读入矩阵并验证维度。
@@ -55,7 +68,7 @@ int main(int argc, char* argv[])
         }
     }
 
-    // 3. 同步输入状态，确保所有进程一起继续或退出。
+    // 同步输入状态，确保所有进程一起继续或退出。
     MPI_Bcast(&inputStatus, 1, MPI_INT, 0, MPI_COMM_WORLD);
 	if (inputStatus != 1) { // 不是就绪状态，退出
         ReleaseMat(&left);
@@ -157,16 +170,34 @@ int main(int argc, char* argv[])
     // 广播 B 的转置矩阵，供各进程计算局部乘积。
     MPI_Bcast(Bt.data(), inner * cols, MPI_FLOAT, 0, MPI_COMM_WORLD);
 
-    // 每个进程计算自己负责的 C 行块。
-    for (int i = 0; i < localRows; ++i) {
-        const float* aRow = localA.data() + i * inner;
-        for (int j = 0; j < cols; ++j) {
-            const float* bRow = Bt.data() + j * inner;
-            float sum = 0;
-            for (int k = 0; k < inner; ++k)
-                sum += aRow[k] * bRow[k];
-            localC[i * cols + j] = sum;
-        }
+    // MPI 按行分块后，OpenMP 再将本进程的行静态分配给线程。
+    int localThreads = 1;
+    if (localRows > 0) {
+        const float* a = localA.data();
+        const float* bt = Bt.data();
+        float* c = localC.data();
+
+#pragma omp parallel default(none) shared(localThreads) firstprivate(a, bt, c, localRows, inner, cols)
+        {
+#pragma omp master
+            {
+                localThreads = omp_get_num_threads();
+            }
+
+            // 输入缓冲区只读，每个线程只写它负责的 C 行。
+#pragma omp for schedule(static) nowait
+            for (int i = 0; i < localRows; ++i) {
+                const float* aRow = a + i * inner;
+                float* cRow = c + i * cols;
+                for (int j = 0; j < cols; ++j) {
+                    const float* bRow = bt + j * inner;
+                    float sum = 0.0f;
+                    for (int k = 0; k < inner; ++k)
+                        sum += aRow[k] * bRow[k];
+                    cRow[j] = sum;
+                }
+            }
+        } // 并行区域结束时同步，随后主线程进入 MPI_Gatherv。
     }
 
     // 将各进程的 C 行块按原顺序汇总到 0 号进程。
@@ -178,10 +209,16 @@ int main(int argc, char* argv[])
     double seconds = 0;
     MPI_Reduce(&localSeconds, &seconds, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
 
+    // 在线程区域外汇总实际线程数，统计通信不计入乘法耗时。
+    int minThreads = 0, maxThreads = 0;
+    MPI_Reduce(&localThreads, &minThreads, 1, MPI_INT, MPI_MIN, 0, MPI_COMM_WORLD);
+    MPI_Reduce(&localThreads, &maxThreads, 1, MPI_INT, MPI_MAX, 0, MPI_COMM_WORLD);
+
     // 由 0 号进程写出完整结果，写出成功后报告耗时。
     int status = 0;
 
     if (rank == 0) {
+        cout << "OpenMP threads per MPI process (min/max): " << minThreads << '/' << maxThreads << '\n';
         cout << "Matrix multiplication completed in "<< setprecision(numeric_limits<double>::max_digits10) << seconds << " seconds\n";
 
         vector<float*> resultRows; // 0 号进程保存 C 的行指针列表
