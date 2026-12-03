@@ -1,0 +1,11 @@
+#!/bin/bash
+#PBS -N serial_cal_without_T
+#PBS -q workq
+#PBS -V
+#PBS -l nodes=1:ppn=1
+#PBS -j oe
+
+set -euo pipefail
+cd -- "${PBS_O_WORKDIR:?PBS_O_WORKDIR is required}"
+if [[ $PWD == */tasks/serial_cal ]]; then cd ../..; fi
+exec bash tasks/serial_cal/run.sh

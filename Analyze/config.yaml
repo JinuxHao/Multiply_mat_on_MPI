@@ -1,0 +1,13 @@
+
+result_path: ../results/
+
+output_path: ./output/
+
+plt_setting:
+  font.family: ["Times New Roman", "SimSun"]
+  font.size: 12
+  axes.titlesize: 16
+  xtick.labelsize: 9
+  ytick.labelsize: 9
+  axes.unicode_minus: false
+  pdf.fonttype: 42

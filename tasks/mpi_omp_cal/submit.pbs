@@ -1,0 +1,11 @@
+#!/bin/bash
+#PBS -N mpi12_omp12
+#PBS -q workq
+#PBS -V
+#PBS -l nodes=1:ppn=12
+#PBS -j oe
+
+set -euo pipefail
+cd -- "${PBS_O_WORKDIR:?PBS_O_WORKDIR is required}"
+if [[ $PWD == */tasks/mpi_omp_cal ]]; then cd ../..; fi
+exec bash tasks/mpi_omp_cal/run.sh

@@ -9,13 +9,14 @@
 
 using namespace std;
 
-static void Usage(ostream& out)
+static void Usage(const char* program)
 {
-    out << "Usage: generate --pathA <file> --pathB <file> --heightA <rows> --widthA <cols>\n"
-        << "                --heightB <rows> --widthB <cols> --min <int> --max <int>\n"
-        << "       generate -h|--help\n"
-        << "Example: ./generate --pathA A.bin --pathB B.bin --heightA 100 --widthA 200"
-        << " --heightB 200 --widthB 100 --min -1 --max 1\n";
+    cout << "Usage: " << program << " --pathA <file> --pathB <file> --heightA <rows> --widthA <cols>"
+        << " --heightB <rows> --widthB <cols> --min <int> --max <int>\n"
+        << "       " << program << " -h|--help\n"
+        << "Use positive integer dimensions, different output paths, and --min smaller than --max.\n"
+        << "Example: " << program << " --pathA matrices/A.bin --pathB matrices/B.bin"
+        << " --heightA 100 --widthA 200 --heightB 200 --widthB 100 --min -1 --max 1\n";
 }
 
 static bool ParseInt(const char* value, int& result)
@@ -45,7 +46,7 @@ static bool GenerateAndWrite(int height, int width, int min, int max, const char
 int main(int argc, char* argv[])
 {
     if (argc == 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) {
-        Usage(cout);
+        Usage(argv[0]);
         return 0;
     }
 
@@ -61,7 +62,7 @@ int main(int argc, char* argv[])
         if (option == OptionCount || values[option] != nullptr || i + 1 == argc ||
             argv[i + 1][0] == '\0' || strncmp(argv[i + 1], "--", 2) == 0) {
             cerr << "error: unknown or duplicate argument, or missing value for " << argv[i] << '\n';
-            Usage(cerr);
+            Usage(argv[0]);
             return 1;
         }
         values[option] = argv[i + 1];
@@ -70,7 +71,7 @@ int main(int argc, char* argv[])
     for (int option = 0; option < OptionCount; ++option) {
         if (values[option] == nullptr) {
             cerr << "error: missing required option " << names[option] << '\n';
-            Usage(cerr);
+            Usage(argv[0]);
             return 1;
         }
     }

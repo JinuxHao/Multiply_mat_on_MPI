@@ -1,0 +1,48 @@
+Modes: serial; pairs: 9; repeats per mode: 5; label: serial
+serial command: ./serial
+serial, case 100, run 1/5: ok 0.33797582900000001
+serial, case 100, run 2/5: ok 0.360831399
+serial, case 100, run 3/5: ok 0.35402789000000001
+serial, case 100, run 4/5: ok 0.34011281900000001
+serial, case 100, run 5/5: ok 0.34610267300000003
+serial, case 101, run 1/5: ok 0.22061726000000001
+serial, case 101, run 2/5: ok 0.236984204
+serial, case 101, run 3/5: ok 0.23341489200000001
+serial, case 101, run 4/5: ok 0.231127045
+serial, case 101, run 5/5: ok 0.23824351999999999
+serial, case 102, run 1/5: ok 0.21429985400000001
+serial, case 102, run 2/5: ok 0.21243793
+serial, case 102, run 3/5: ok 0.17535571599999999
+serial, case 102, run 4/5: ok 0.169218796
+serial, case 102, run 5/5: ok 0.21348476699999999
+serial, case 1000, run 1/5: ok 56.844656323999999
+serial, case 1000, run 2/5: ok 56.284121464000002
+serial, case 1000, run 3/5: exit_code 
+serial, case 1000, run 4/5: exit_code 
+serial, case 1000, run 5/5: exit_code 
+serial, case 1001, run 1/5: exit_code 
+serial, case 1001, run 2/5: exit_code 
+serial, case 1001, run 3/5: exit_code 
+serial, case 1001, run 4/5: exit_code 
+serial, case 1001, run 5/5: exit_code 
+serial, case 1002, run 1/5: exit_code 
+serial, case 1002, run 2/5: exit_code 
+serial, case 1002, run 3/5: exit_code 
+serial, case 1002, run 4/5: exit_code 
+serial, case 1002, run 5/5: exit_code 
+serial, case 10000, run 1/5: exit_code 
+serial, case 10000, run 2/5: exit_code 
+serial, case 10000, run 3/5: exit_code 
+serial, case 10000, run 4/5: exit_code 
+serial, case 10000, run 5/5: exit_code 
+serial, case 10001, run 1/5: exit_code 
+serial, case 10001, run 2/5: exit_code 
+serial, case 10001, run 3/5: exit_code 
+serial, case 10001, run 4/5: exit_code 
+serial, case 10001, run 5/5: exit_code 
+serial, case 10002, run 1/5: exit_code 
+serial, case 10002, run 2/5: exit_code 
+serial, case 10002, run 3/5: exit_code 
+serial, case 10002, run 4/5: exit_code 
+serial, case 10002, run 5/5: exit_code 
+Summary: results/20261127-143243-serial-Yz8KM3jW/summary.csv

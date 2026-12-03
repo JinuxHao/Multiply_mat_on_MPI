@@ -435,3 +435,9 @@ FodyWeavers.xsd
 *.csv
 *.pbs
 Makefile
+
+# 批量计算及 PBS 作业的项目文件
+!/Makefile
+!/run_batch_calculation.sh
+!/tasks/*_cal/run.sh
+!/tasks/*_cal/submit.pbs

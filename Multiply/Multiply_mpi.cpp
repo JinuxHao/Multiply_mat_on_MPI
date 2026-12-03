@@ -14,19 +14,20 @@
 
 using namespace std;
 
-static void Usage()
+static void Usage(const char* program)
 {
-    cout << "Usage: mpiexec -n <processes> ./multiply_mpi --pathA <matrix_a>"
+    cout << "Usage: mpiexec -n <processes> " << program << " --pathA <matrix_a>"
         << " --pathB <matrix_b> [--pathC <output_file>]\n"
-        << "       multiply_mpi -h|--help\n"
+        << "       mpiexec -n 1 " << program << " -h|--help\n"
         << "Rank 0 reads binary A and B and writes a text result (default: C.txt).\n"
         << "Set OMP_NUM_THREADS to control OpenMP threads in each MPI process.\n"
-        << "Example: mpiexec -n 4 ./multiply_mpi --pathA A.bin --pathB B.bin --pathC C.txt\n";
+        << "Example: mpiexec -n 4 " << program
+        << " --pathA matrices/A_101.bin --pathB matrices/B_101.bin --pathC results/C_101.txt\n";
 }
 
 int main(int argc, char* argv[])
 {
-    // 每个 MPI 进程内使用 OpenMP；所有 MPI 调用都由初始化 MPI 的主线程执行。
+    //每个 MPI 进程内使用 OpenMP；所有 MPI 调用都由初始化 MPI 的主线程执行。
     int provided = MPI_THREAD_SINGLE;
     if (MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided) != MPI_SUCCESS) {
         cerr << "error: failed to initialize MPI with thread support\n";
@@ -42,202 +43,227 @@ int main(int argc, char* argv[])
         MPI_Abort(MPI_COMM_WORLD, 1);
         return 1;
     }
-	int inputStatus = 0; // 0: 未就绪，1: 就绪，2: 帮助
+    int inputStatus = 0; // 0: 未就绪，1: 就绪，2: 帮助
 
     // 由 0 号进程解析参数、读入矩阵并验证维度。
     const char* pathC = nullptr;
     Mat left, right;
+    double start = 0.0;
+    double readSeconds = 0.0;
 
     if (rank == 0) {
         const char* pathA = nullptr;
         const char* pathB = nullptr;
         if (argc == 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) {
-            Usage();
+            Usage(argv[0]);
             inputStatus = 2;
-        } 
-        else if (!Parse_arg(argc, argv, &pathA, &pathB, &pathC)) {
-            Usage();
-        } 
-        else if (ReadMat(pathA, &left) && ReadMat(pathB, &right)) 
-		{
-            if (left.W != right.H) 
-                cerr << "error: incompatible matrix dimensions " << left.H << 'x' << left.W << " and " << right.H << 'x' << right.W << '\n';
-            else {
-                inputStatus = 1;
+        } else if (!Parse_arg(argc, argv, &pathA, &pathB, &pathC)) {
+            Usage(argv[0]);
+        } else {
+            start = MPI_Wtime();
+            if (ReadMat(pathA, &left) && ReadMat(pathB, &right)) {
+                if (left.W != right.H)
+                    cerr << "error: incompatible matrix dimensions " << left.H << 'x' << left.W
+                         << " and " << right.H << 'x' << right.W << '\n';
+                else
+                    inputStatus = 1;
             }
+            readSeconds = MPI_Wtime() - start;
         }
     }
 
     // 同步输入状态，确保所有进程一起继续或退出。
     MPI_Bcast(&inputStatus, 1, MPI_INT, 0, MPI_COMM_WORLD);
-	if (inputStatus != 1) { // 不是就绪状态，退出
+    if (inputStatus != 1) {
         ReleaseMat(&left);
         ReleaseMat(&right);
         MPI_Finalize();
-        return inputStatus == 2 ? 0 : 1; // 
+        return inputStatus == 2 ? 0 : 1;
     }
 
-    // 同步各进程的计时起点，输入读取已经完成。
-    MPI_Barrier(MPI_COMM_WORLD);
-    const double start = MPI_Wtime();
-
-	int dims[3] = { left.H, left.W, right.W }; //已确定左矩阵列数==右矩阵行数
+    int dims[3] = { left.H, left.W, right.W };
     // 广播矩阵维度，让每个进程知道 A、B 和 C 的形状。
     MPI_Bcast(dims, 3, MPI_INT, 0, MPI_COMM_WORLD);
     const int rows = dims[0], inner = dims[1], cols = dims[2];
-    if (rank == 0) { // 查看 MPI 进程数
-        cout << "MPI processes: " << size << endl;
-		cout << "Matrix A: " << rows << 'x' << inner << ", Matrix B: " << inner << 'x' << cols
-			<< ", Matrix C: " << rows << 'x' << cols << endl;
-    }
-
-    // 按行分工，base 是每个进程平均分配的行数，remainder 是余数。
-    const int base = rows / size, remainder = rows % size;
-	const int localRows = base + (rank < remainder ? 1 : 0); // 当前进程负责的行数
-
-	// aCounts: 每个进程接收的 A 元素个数，aOffsets: 每个进程接收的 A 起始位置
-    vector<int> aCounts, aOffsets, cCounts, cOffsets;
-	// packedA: 0 号进程打包的 A，localA: 当前进程接收的 A
-    // Bt: B 的转置，
-    // localC: 当前进程计算出的 C，gatheredC: 0 号进程收集的 C
-    vector<float> packedA, localA, Bt, localC, gatheredC;
-
-    // 分配计算缓冲区，0 号进程准备连续的发送和接收数据。
-    int localFailure = 0; 
-
-	// 各个进程分配自己的 A 和 C 元素缓冲区，若 localRows 为 0，则分配 1 个元素以避免传入空指针。
-	// 规模为 localRows * inner/cols 意思是每个进程负责的 A 行数乘以 A 的列数，和 C 行数乘以 C 的列数。
-	localA.resize(max(1, localRows * inner)); 
-    localC.resize(max(1, localRows * cols));
-
-    if (rank == 0) {
-        // 主进程按照进程数size 计算 A 分发和 C 回收所需的元素个数及位移。
-        aCounts.resize(size);
-        aOffsets.resize(size);
-        cCounts.resize(size);
-        cOffsets.resize(size);
-        for (int process = 0, first = 0; process < size; ++process) {
-			//first: 当前进程负责的 A 的起始行号，count: 当前进程负责的 A 的行数
-            const int count = base + (process < remainder ? 1 : 0);
-            aCounts[process] = count * inner;
-            aOffsets[process] = first * inner;
-            cCounts[process] = count * cols;
-            cOffsets[process] = first * cols;
-            first += count;
-        }
-
-        // Mat 的每一行独立分配，先把 A 打包到连续缓冲区。
-        packedA.resize(rows * inner);
-        for (int i = 0; i < rows; ++i)
-			for (int j = 0; j < inner; ++j)
-				packedA[i * inner + j] = left.data[i][j];
-		// 释放 A 的行指针和数据，避免重复释放。
-        ReleaseMat(&left);
-    }
-
-    // 每个进程分配 B 的转置缓冲区，0 号进程填入转置数据。
-    Bt.resize(inner * cols);
-    if (rank == 0) {
-		Mat rightT = Transpose(&right); // 先转置 B，方便后续计算
-		for (int i = 0; i < rightT.H; i++)
-			for (int j = 0; j < rightT.W; j++)
-				Bt[i * rightT.W + j] = rightT.data[i][j];
-		// 分配完毕，释放 B和它的转置的行指针和数据，避免重复释放。
-		ReleaseMat(&rightT);
-        ReleaseMat(&right);
-    }
-
-	if (rank == 0) {
-		// 0 号进程分配 gatheredC 用于收集各进程的结果。
-		gatheredC.resize(rows * cols);
-	}
-
-    // 汇总各进程的缓冲区分配状态，有失败就一起退出。
-    int anyFailure = 0;
-    MPI_Allreduce(&localFailure, &anyFailure, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
-    if (anyFailure != 0) {
+    const int maxCount = (numeric_limits<int>::max)();
+    if (rows > maxCount / inner || rows > maxCount / cols || inner > maxCount / cols) {
+        if (rank == 0)
+            cerr << "error: matrix size exceeds the MPI element count limit\n";
         ReleaseMat(&left);
         ReleaseMat(&right);
         MPI_Finalize();
         return 1;
     }
 
-    // 分发 A 的行块，每个进程只接收自己负责的行。
-    MPI_Scatterv(packedA.data(), aCounts.data(), aOffsets.data(), MPI_FLOAT, localA.data(), localRows * inner, MPI_FLOAT, 0, MPI_COMM_WORLD);
-
-	vector<float>().swap(packedA); // 释放 packedA，避免占用内存
-
-    // 广播 B 的转置矩阵，供各进程计算局部乘积。
-    MPI_Bcast(Bt.data(), inner * cols, MPI_FLOAT, 0, MPI_COMM_WORLD);
-
-    // MPI 按行分块后，OpenMP 再将本进程的行静态分配给线程。
+    const int base = rows / size, remainder = rows % size;
+    const int localRows = base + (rank < remainder ? 1 : 0);
     int localThreads = 1;
-    if (localRows > 0) {
-        const float* a = localA.data();
-        const float* bt = Bt.data();
-        float* c = localC.data();
-
-#pragma omp parallel default(none) shared(localThreads) firstprivate(a, bt, c, localRows, inner, cols)
-        {
-#pragma omp master
-            {
-                localThreads = omp_get_num_threads();
-            }
-
-            // 输入缓冲区只读，每个线程只写它负责的 C 行。
-#pragma omp for schedule(static) nowait
-            for (int i = 0; i < localRows; ++i) {
-                const float* aRow = a + i * inner;
-                float* cRow = c + i * cols;
-                for (int j = 0; j < cols; ++j) {
-                    const float* bRow = bt + j * inner;
-                    float sum = 0.0f;
-                    for (int k = 0; k < inner; ++k)
-                        sum += aRow[k] * bRow[k];
-                    cRow[j] = sum;
-                }
-            }
-        } // 并行区域结束时同步，随后主线程进入 MPI_Gatherv。
-    }
-
-    // 将各进程的 C 行块按原顺序汇总到 0 号进程。
-    MPI_Gatherv(localC.data(), localRows * cols, MPI_FLOAT,
-                gatheredC.data(), cCounts.data(), cOffsets.data(), MPI_FLOAT, 0, MPI_COMM_WORLD);
-
-    // 结束计时，取所有进程的最大耗时。
-    const double localSeconds = MPI_Wtime() - start;
-    double seconds = 0;
-    MPI_Reduce(&localSeconds, &seconds, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
-
-    // 在线程区域外汇总实际线程数，统计通信不计入乘法耗时。
-    int minThreads = 0, maxThreads = 0;
-    MPI_Reduce(&localThreads, &minThreads, 1, MPI_INT, MPI_MIN, 0, MPI_COMM_WORLD);
-    MPI_Reduce(&localThreads, &maxThreads, 1, MPI_INT, MPI_MAX, 0, MPI_COMM_WORLD);
-
-    // 由 0 号进程写出完整结果，写出成功后报告耗时。
     int status = 0;
 
-    if (rank == 0) {
-        cout << "OpenMP threads per MPI process (min/max): " << minThreads << '/' << maxThreads << '\n';
-        cout << "Matrix multiplication completed in "<< setprecision(numeric_limits<double>::max_digits10) << seconds << " seconds\n";
+    enum WorkerStage { Allocation, Multiplication, Cleanup, WorkerStageCount };
+    double localSeconds[WorkerStageCount] = {};
+    double transposeSeconds = 0.0;
+    double writeSeconds = 0.0;
+    double cleanupStart;
+    {
+        vector<int> aCounts, aOffsets, cCounts, cOffsets;
+        vector<float> packedA, localA, Bt, localC, gatheredC;
+        vector<float*> resultRows;
 
-        vector<float*> resultRows; // 0 号进程保存 C 的行指针列表
-        resultRows.resize(rows);
-        for (int i = 0; i < rows; ++i)
-            resultRows[i] = gatheredC.data() + i * cols;
-        Mat result;
-        result.H = rows;
-        result.W = cols;
-        result.data = resultRows.data();
-        if (!Write_to_txt(pathC, result)) {
-            cerr << "error: failed to save result\n";
-            status = 1;
+        int localFailure = 0;
+        try {
+            double allocationStart = MPI_Wtime();
+            // 无分配行的进程仍向 MPI 传入有效缓冲区。
+            localA.resize(max(1, localRows * inner));
+            localC.resize(max(1, localRows * cols));
+            if (rank == 0) {
+                aCounts.resize(size);
+                aOffsets.resize(size);
+                cCounts.resize(size);
+                cOffsets.resize(size);
+                for (int process = 0, first = 0; process < size; ++process) {
+                    const int count = base + (process < remainder ? 1 : 0);
+                    aCounts[process] = count * inner;
+                    aOffsets[process] = first * inner;
+                    cCounts[process] = count * cols;
+                    cOffsets[process] = first * cols;
+                    first += count;
+                }
+                packedA.resize(rows * inner);
+            }
+            localSeconds[Allocation] += MPI_Wtime() - allocationStart;
+
+            if (rank == 0) {
+                // Mat 的每行独立分配，MPI 发送前将 A 打包为连续数据。
+                for (int i = 0; i < rows; ++i)
+                    copy_n(left.data[i], inner, packedA.data() + i * inner);
+
+                const double releaseStart = MPI_Wtime();
+                ReleaseMat(&left);
+                localSeconds[Cleanup] += MPI_Wtime() - releaseStart;
+            }
+
+            allocationStart = MPI_Wtime();
+            Bt.resize(inner * cols);
+            localSeconds[Allocation] += MPI_Wtime() - allocationStart;
+            if (rank == 0) {
+                const double transposeStart = MPI_Wtime();
+                Mat rightT = Transpose(&right);
+                transposeSeconds = MPI_Wtime() - transposeStart;
+                if (rightT.data == nullptr) {
+                    localFailure = 1;
+                } else {
+                    for (int i = 0; i < cols; ++i)
+                        copy_n(rightT.data[i], inner, Bt.data() + i * inner);
+                }
+
+                const double releaseStart = MPI_Wtime();
+                ReleaseMat(&rightT);
+                ReleaseMat(&right);
+                localSeconds[Cleanup] += MPI_Wtime() - releaseStart;
+
+                if (!localFailure) {
+                    allocationStart = MPI_Wtime();
+                    gatheredC.resize(rows * cols);
+                    resultRows.resize(rows);
+                    for (int i = 0; i < rows; ++i)
+                        resultRows[i] = gatheredC.data() + i * cols;
+                    localSeconds[Allocation] += MPI_Wtime() - allocationStart;
+                }
+            }
+        } catch (const exception& error) {
+            cerr << "error: rank " << rank << " failed to prepare matrix buffers: " << error.what() << '\n';
+            localFailure = 1;
         }
-        
+
+        // 任一进程准备失败时，一起跳过数据分发、计算和写出。
+        MPI_Allreduce(&localFailure, &status, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+        if (status == 0) {
+            MPI_Scatterv(packedA.data(), aCounts.data(), aOffsets.data(), MPI_FLOAT,
+                         localA.data(), localRows * inner, MPI_FLOAT, 0, MPI_COMM_WORLD);
+            if (rank == 0) {
+                const double releaseStart = MPI_Wtime();
+                vector<float>().swap(packedA);
+                localSeconds[Cleanup] += MPI_Wtime() - releaseStart;
+            }
+            MPI_Bcast(Bt.data(), inner * cols, MPI_FLOAT, 0, MPI_COMM_WORLD);
+
+            if (localRows > 0) {
+                const float* a = localA.data();
+                const float* bt = Bt.data();
+                float* c = localC.data();
+
+                const double multiplyStart = MPI_Wtime();
+#pragma omp parallel default(none) shared(localThreads) firstprivate(a, bt, c, localRows, inner, cols)
+                {
+#pragma omp master
+                    {
+                        localThreads = omp_get_num_threads();
+                    }
+#pragma omp for
+                    for (int i = 0; i < localRows; ++i) {
+                        const float* aRow = a + i * inner;
+                        float* cRow = c + i * cols;
+                        for (int j = 0; j < cols; ++j) {
+                            const float* bRow = bt + j * inner;
+                            float sum = 0.0f;
+                            for (int k = 0; k < inner; ++k)
+                                sum += aRow[k] * bRow[k];
+                            cRow[j] = sum;
+                        }
+                    }
+                }
+                localSeconds[Multiplication] = MPI_Wtime() - multiplyStart;
+            }
+
+            MPI_Gatherv(localC.data(), localRows * cols, MPI_FLOAT,
+                        gatheredC.data(), cCounts.data(), cOffsets.data(), MPI_FLOAT, 0, MPI_COMM_WORLD);
+            if (rank == 0) {
+                Mat result;
+                result.H = rows;
+                result.W = cols;
+                result.data = resultRows.data();
+
+                const double writeStart = MPI_Wtime();
+                const bool written = Write_to_txt(pathC, result);
+                writeSeconds = MPI_Wtime() - writeStart;
+                status = written ? 0 : 1;
+            }
+        }
+        cleanupStart = MPI_Wtime();
+    } // 各进程释放其计算缓冲区。
+    ReleaseMat(&left);
+    ReleaseMat(&right);
+    localSeconds[Cleanup] += MPI_Wtime() - cleanupStart;
+
+    // 每项取各进程局部耗时的最大值。归约在释放缓冲区后执行。
+    double maxSeconds[WorkerStageCount] = {};
+    MPI_Reduce(localSeconds, maxSeconds, WorkerStageCount, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
+    const double totalSeconds = rank == 0 ? MPI_Wtime() - start : 0.0;
+
+    MPI_Bcast(&status, 1, MPI_INT, 0, MPI_COMM_WORLD);
+    if (status == 0) {
+        int minThreads = 0, maxThreads = 0;
+        MPI_Reduce(&localThreads, &minThreads, 1, MPI_INT, MPI_MIN, 0, MPI_COMM_WORLD);
+        MPI_Reduce(&localThreads, &maxThreads, 1, MPI_INT, MPI_MAX, 0, MPI_COMM_WORLD);
+
+        if (rank == 0) {
+            cout << setprecision(numeric_limits<double>::max_digits10)
+                 << "MPI processes: " << size << '\n'
+                 << "Matrix A: " << rows << 'x' << inner << ", Matrix B: " << inner << 'x' << cols
+                 << ", Matrix C: " << rows << 'x' << cols << '\n'
+                 << "OpenMP threads per MPI process (min/max): " << minThreads << '/' << maxThreads << '\n'
+                 << "Matrix reading completed in " << readSeconds << " seconds\n"
+                 << "Matrix allocation completed in " << maxSeconds[Allocation] << " seconds\n"
+                 << "Matrix transpose completed in " << transposeSeconds << " seconds\n"
+                 << "Matrix multiplication completed in " << transposeSeconds + maxSeconds[Multiplication]
+                 << " seconds\n"
+                 << "MPI_PROFILE_SECONDS," << readSeconds << ',' << maxSeconds[Allocation] << ','
+                 << transposeSeconds << ',' << maxSeconds[Multiplication] << ',' << writeSeconds << ','
+                 << maxSeconds[Cleanup] << ',' << totalSeconds << '\n';
+        }
     }
 
-    // 同步写出状态，所有进程结束 MPI 并返回同一个退出码。
-    MPI_Bcast(&status, 1, MPI_INT, 0, MPI_COMM_WORLD);
     MPI_Finalize();
     return status;
 }

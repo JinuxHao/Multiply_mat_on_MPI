@@ -26,18 +26,23 @@ Mat_Multiplacation/
 │   ├── Multiply.slnx
 │   └── Multiply_{serial,omp,mpi}/ # 各自的 Visual Studio 工程
 ├── generate_matrices.ps1       # Windows 批量生成
-├── generate_matrices.sh        # Linux 批量生成
 ├── benchmark_matrices.ps1      # Windows 五次重复测试
-├── benchmark_matrices.sh       # Linux 五次重复测试
+├── run_batch_calculation.sh     # Linux 五次重复测试
+├── tasks/
+│   ├── generate_matrices.sh    # Linux 批量生成
+│   ├── serial_cal/             # 串行计算及可并行比例
+│   ├── omp_cal/                # OpenMP 任务
+│   ├── mpi_cal/                # MPI 任务
+│   └── mpi_omp_cal/            # MPI + OpenMP 任务
 ├── matrices/                   # 输入矩阵与生成清单
 ├── results/                    # 结果、日志及性能汇总
 ├── generate                    # Linux 编译生成的可执行文件
-├── multiply                    # Linux 串行可执行文件
-├── multiply_omp                # Linux OpenMP 可执行文件
-└── multiply_mpi                # Linux MPI 可执行文件，按需构建
+├── serial                      # Linux 串行可执行文件
+├── myomp                       # Linux OpenMP 可执行文件
+└── mympi                       # Linux MPI + OpenMP 可执行文件
 ```
 
-Linux 的 `generate`、`multiply` 与源码目录 `Generate/`、`Multiply/` 区分大小写。迁移到 Linux 时保留源码目录结构。Makefile 和 Bash 脚本被当前 Git 忽略规则排除，需要随源码另行同步。构建中间文件放在 `.build/`，无需将 Windows 的 `.exe`、`.vs`、`x64` 或 Visual Studio 工程配置迁移到 Linux。
+迁移到 Linux 时保留源码目录 `Generate/` 和 `Multiply/` 的大小写。Makefile、Bash 和 PBS 脚本被当前 Git 忽略规则排除，需要随源码另行同步。构建中间文件放在 `.build/`，无需将 Windows 的 `.exe`、`.vs`、`x64` 或 Visual Studio 工程配置迁移到 Linux。
 
 ## 项目说明
 
@@ -67,25 +72,25 @@ C = A × B：m × n
 
 ### Linux
 
-需要 GNU make、支持 C++11 的 G++、OpenMP 运行库及 Bash 4+；MPI 实验另需相应的 MPI 开发和运行环境。
+默认构建需要 GNU make、支持 C++11 和 OpenMP 的 G++、OpenMP 运行库及 MPI 开发环境（含 `mpicxx`）。运行 MPI 版本需要 `mpiexec`，批量脚本需要 Bash 4+。
 
 ```bash
-# 编译，生成根目录的 generate、multiply 和 multiply_omp
-make -j4
+# 编译，生成根目录的 generate、serial、myomp 和 mympi
+make
 
 # 预览百级三对矩阵的尺寸及生成命令
-bash ./generate_matrices.sh --levels hundreds --seed 42 \
+bash tasks/generate_matrices.sh --levels hundreds --seed 42 \
   --matrices-dir matrices_demo --dry-run
 
 # 正式生成
-bash ./generate_matrices.sh --levels hundreds --seed 42 \
+bash tasks/generate_matrices.sh --levels hundreds --seed 42 \
   --matrices-dir matrices_demo
 
 # 检查配对和五次运行计划，不执行乘法
-bash ./benchmark_matrices.sh --matrices-dir matrices_demo --dry-run
+bash tasks/serial_cal/run.sh --matrices-dir matrices_demo --dry-run
 
-# 使用默认的串行程序执行基准测试
-bash ./benchmark_matrices.sh --matrices-dir matrices_demo --label serial
+# 使用串行程序执行基准测试
+bash tasks/serial_cal/run.sh --matrices-dir matrices_demo
 ```
 
 ### Windows
@@ -98,13 +103,14 @@ bash ./benchmark_matrices.sh --matrices-dir matrices_demo --label serial
 
 ### Makefile
 
-所有源码及输出路径均为相对路径。默认使用 C++11、-O2 和 -pthread，OpenMP 目标额外使用 -fopenmp。MPI 目标使用 MPICXX 指定的编译器，默认为 mpicxx。
+所有源码及输出路径均为相对路径。默认使用 `-std=c++11`、`-O2` 和 `-pthread`，`myomp` 和 `mympi` 额外使用 `-fopenmp`。`mympi` 使用 `MPICXX` 指定的编译器，默认为 `mpicxx`。
 
 ```bash
-make -j4            # 构建 generate、multiply、multiply_omp
-make multiply_mpi   # 另行构建 MPI 版本
-make -n             # 查看默认构建命令
-make clean          # 清理构建产物，保留矩阵和结果
+make -j4                    # 构建 generate、serial、myomp、mympi
+make generate serial myomp  # 只构建无需 MPI 的三个程序
+make mympi                  # 单独构建 MPI 版本
+make -n                     # 查看默认构建命令
+make clean                  # 清理构建产物，保留矩阵和结果
 ```
 
 Makefile 使用 .d 文件跟踪头文件依赖。切换编译器或优化选项时，先清理再重建。
@@ -126,7 +132,7 @@ mkdir -p matrices results
 ### 单独计算矩阵乘法
 
 ```bash
-./multiply \
+./serial \
   --pathA matrices/A_manual.bin \
   --pathB matrices/B_manual.bin \
   --pathC results/C_manual.txt
@@ -165,13 +171,41 @@ Windows 单次运行使用对应的 `.exe`，例如 `.\Multiply\x64\Release\Mult
 规模可选 `all`、`hundreds`、`thousands`、`ten-thousands`。完整生成示例：
 
 ```bash
-bash ./generate_matrices.sh --seed 42 --dry-run
-bash ./generate_matrices.sh --seed 42
+bash tasks/generate_matrices.sh --seed 42 --dry-run
+bash tasks/generate_matrices.sh --seed 42
 ```
 
 所有脚本路径参数相对于脚本所在的项目根目录解析，从其他工作目录启动也适用。单独运行 C++ 程序时，路径则相对于当前工作目录。
 
 脚本会在执行前显示预期文件总字节数，并检查生成后的文件头和长度。已有同名矩阵或 `cases.csv` 时拒绝覆盖；需要另一次生成时指定新的输入目录。若要改变默认维度范围，可调整 Bash 的 `LOWER`、`UPPER`，每个区间至少包含三个不同的正整数。
+
+## PBS 作业
+
+在项目根目录运行 `make` 后，可以用 `bash tasks/<任务目录>/run.sh` 直接运行，用 `qsub tasks/<任务目录>/submit.pbs` 提交到 `workq`。也可以进入对应任务目录执行 `qsub submit.pbs`。四个作业都从项目根目录的 `matrices/` 读取输入，在 `results/` 下创建独立结果批次。
+
+| 任务目录 | 默认配置 | PBS 单节点 CPU 数 |
+| --- | --- | ---: |
+| `serial_cal` | 串行计算并汇总可并行比例 | 1 |
+| `omp_cal` | 12 个 OpenMP 线程 | 12 |
+| `mpi_cal` | 12 个 MPI 进程，每进程 1 个计算线程 | 12 |
+| `mpi_omp_cal` | 12 个 MPI 进程，每进程 12 个 OpenMP 线程 | 12 |
+
+两个 MPI 作业都固定为 12 个进程，每个进程绑定到一个独立的物理核心。混合作业中同一进程的 12 个 OpenMP 线程共享该核心。PBS 申请的 12 个 CPU 槽位应对应 12 个可用物理核心。
+
+```bash
+qsub tasks/serial_cal/submit.pbs
+qsub tasks/omp_cal/submit.pbs
+qsub tasks/mpi_cal/submit.pbs
+qsub -v MATRICES_DIR=matrices_demo tasks/mpi_omp_cal/submit.pbs
+```
+
+### 各阶段耗时
+
+四个任务都在 `runs.csv` 中记录读入与尺寸校验、计算缓冲区分配、B 转置、纯乘法、结果写出、内存释放和总耗时，单位均为秒。OpenMP 和 MPI 的总耗时从读取 A、B 开始，覆盖矩阵缓冲区释放。串行源码在释放 A、B、C 之前结束计时。进程启动、参数解析和批处理脚本的结果校验均在计时区间之外。
+
+MPI 和混合任务由 rank 0 记录读入、转置和写出耗时。分配、纯乘法及释放各自取所有 rank 的局部耗时最大值。数据打包和通信计入总耗时，`total_seconds` 以 rank 0 实测的完整流程时间为准。
+
+`parallel_fraction` 是纯乘法耗时除以总耗时。`summary.csv` 记录每对矩阵的各阶段平均耗时，以及五次纯乘法总耗时除以五次流程总耗时所得的比例。
 
 ## 批量性能测试
 
@@ -185,19 +219,23 @@ bash ./generate_matrices.sh --seed 42
 4. 保留每对最后一次成功的 TXT；仅五次全部成功时计算平均值。
 
 ```bash
-bash ./benchmark_matrices.sh --dry-run
-bash ./benchmark_matrices.sh --label serial
+bash ./run_batch_calculation.sh --dry-run
+bash ./run_batch_calculation.sh --modes serial --label serial
 ```
 
 | 用途 | Linux 参数 | 默认值 |
 | --- | --- | --- |
-| 计算程序相对路径 | `--multiplier` | `./multiply` |
+| 计算模式 | `--modes` | `serial,myomp,mympi` |
 | 矩阵输入目录 | `--matrices-dir` | `matrices` |
 | 结果父目录 | `--results-dir` | `results` |
 | 实验标签 | `--label` | `default` |
 | 仅检查运行计划 | `--dry-run` | 不启用 |
 | C++ 成功返回码 | `--success-exit-code` | `0` |
-| MPI 进程数 | `--mpi-processes` | 不启用，指定时要求显式传 `--multiplier` |
+| `myomp` 的线程数 | `--omp-threads` | `OMP_NUM_THREADS` 或 `1` |
+| `mympi` 的进程数 | `--mpi-processes` | `1` |
+| `mympi` 每进程的线程数 | `--mpi-threads` | 继承运行环境 |
+| 每个 MPI 进程及其线程共享一个核心 | `--mpi-bind-core` | 由 `mpi_cal` 和 `mpi_omp_cal` 启用 |
+| 阶段计时和纯乘法耗时占比 | `--profile` | 四个 PBS 任务均启用 |
 
 标签允许英文字母、数字、下划线和连字符，不会改变线程数、进程数或算法实现。脚本遇到某次计算失败、结果无效、计时缺失或重复时，会记录失败并继续后续次数；失败项耗时留空，整批最终返回非零状态。五次未全部成功的矩阵对不填写平均值。
 
@@ -207,19 +245,17 @@ bash ./benchmark_matrices.sh --label serial
 
 ```text
 results/<时间戳>-<标签>-<唯一标识>/
-├── C_100.txt
-├── C_101.txt
-├── ...
 ├── runs.csv
 ├── summary.csv
-└── logs/
-    ├── case_100_run1.log
-    ├── case_100_run2.log
-    └── ...
+└── <模式>/
+    ├── C_100.txt
+    └── logs/
+        ├── case_100_run1.log
+        └── ...
 ```
 
-- `runs.csv`：`label,id,m,k,n,run,seconds,status,exit_code,log`，每次调用一行。
-- `summary.csv`：`label,id,m,k,n,run1_seconds,...,run5_seconds,average_seconds,successful_runs,status,result`，每对矩阵一行。
+- `runs.csv` 包含 `label,mode,id,m,k,n,run,seconds,status,exit_code,log`，每次调用一行。
+- `summary.csv` 包含 `label,mode,id,m,k,n,run1_seconds,...,run5_seconds,average_seconds,successful_runs,status,result`，每种模式的每对矩阵一行。
 
 CSV 使用 UTF-8、逗号分隔，可在 Excel 中打开；耗时单位统一为秒。CSV 中的日志和结果路径相对于项目根目录。每次记录及时写入 `runs.csv`，每对五次完成后写入一行汇总；若作业中途结束，已完成的记录保留，不会自动恢复剩余次数。
 
@@ -231,9 +267,9 @@ CSV 使用 UTF-8、逗号分隔，可在 Excel 中打开；耗时单位统一为
 Matrix multiplication completed in 0.123 seconds
 ```
 
-- 串行和 OpenMP 沿用原计时范围，从 B 转置前到矩阵乘法完成，结果矩阵在计时前分配。
-- MPI 在读入并广播尺寸后同步起点，计入计算缓冲区分配、A 打包与分发、B 转置与广播、本地计算和 C 回收。各 rank 用 MPI_Wtime 计算本地耗时，rank 0 取最大值并输出一次。
-- 进程启动、输入文件读取、结果 TXT 写入与脚本校验均在计时范围外。比较加速比时，MPI 耗时包含上述通信和准备开销。
+- 各任务的 `seconds` 和 `average_seconds` 记录 B 转置与乘法的合计耗时。串行和 OpenMP 从 B 转置前开始计时，到乘法完成时结束。
+- MPI 和 MPI + OpenMP 将 rank 0 的 B 转置耗时与各进程局部乘法耗时的最大值相加。
+- `--profile` 会在相同的 CSV 结构中追加各阶段耗时。在同一批次对比三种实现时，可以运行 `bash run_batch_calculation.sh --profile`，通过 `mode` 列区分。
 
 ## 三种计算方式的实验组织
 
@@ -242,9 +278,8 @@ Matrix multiplication completed in 0.123 seconds
 ### 串行和 OpenMP
 
 ```bash
-bash ./benchmark_matrices.sh --label serial
-OMP_NUM_THREADS=12 OMP_DYNAMIC=FALSE \
-  bash ./benchmark_matrices.sh --multiplier ./multiply_omp --label openmp12
+bash ./run_batch_calculation.sh --modes serial --label serial
+bash ./run_batch_calculation.sh --modes myomp --omp-threads 12 --label openmp12
 ```
 
 ### MPI
@@ -252,12 +287,12 @@ OMP_NUM_THREADS=12 OMP_DYNAMIC=FALSE \
 rank 0 读取输入并向各进程分发各自的 A 行块。各进程用收到的 B 转置矩阵计算对应 C 行块，由 rank 0 回收和写出。
 
 ```bash
-make multiply_mpi
-mpiexec -n 4 ./multiply_mpi --pathA matrices/A_100.bin --pathB matrices/B_100.bin
-bash ./benchmark_matrices.sh --multiplier ./multiply_mpi --mpi-processes 4 --label mpi4
+make mympi
+mpiexec -n 4 ./mympi --pathA matrices/A_100.bin --pathB matrices/B_100.bin
+bash ./run_batch_calculation.sh --modes mympi --mpi-processes 4 --label mpi4
 ```
 
-指定 `--mpi-processes` 时，脚本对每次运行使用 `mpiexec -n N`。需要集群专用启动方式时，用 `--multiplier` 指向可执行包装器，包装器负责启动 MPI 并转发矩阵路径参数。进程数应与调度器分配的资源相符。
+`mympi` 模式按 `--mpi-processes` 指定的进程数使用 `mpiexec -n` 启动。用 `OMP_NUM_THREADS` 设置每个进程的 OpenMP 线程数。进程数和线程数应与调度器分配的资源相符。
 
 ## 文件格式
 
