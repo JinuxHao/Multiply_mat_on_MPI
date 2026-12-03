@@ -2,8 +2,7 @@
 
 import matplotlib.pyplot as plt
 
-from tools.common import BASELINE, MODE_NAMES, OUTPUT_DIR, load_times, setup_plotting
-from tools.df2Tex import to_tex
+from tools.common import BASELINE, MODE_NAMES, OUTPUT_DIR, load_times, setup_plotting, to_tex
 
 
 SCALES = {3: '百级', 4: '千级', 5: '万级'}

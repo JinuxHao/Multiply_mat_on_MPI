@@ -2,8 +2,7 @@
 
 import pandas as pd
 
-from tools.common import ANALYZE_DIR, OUTPUT_DIR
-from tools.df2Tex import to_tex
+from tools.common import ANALYZE_DIR, OUTPUT_DIR, to_tex
 
 # 矩阵尺寸文件路径
 CASE_PATH = ANALYZE_DIR.parent / 'matrices' / 'cases.csv'

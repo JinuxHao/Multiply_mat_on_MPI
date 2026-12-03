@@ -53,3 +53,10 @@ def load_times(modes, metric='average_total_seconds', result_path=RESULT_PATH):
     results = load_results(modes, [metric], result_path)
     times = results.pivot(index='id', columns='label', values=metric)
     return times.reindex(columns=list(modes)).sort_index(key=lambda ids: ids.astype(int))
+
+def to_tex(df: pd.DataFrame, output_path: str | Path) -> None:
+    r"""输出可用 \input 插入的 tabular 表格。"""
+    table = df.to_latex(index=False, escape=True, float_format="%.6g", na_rep="--")
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(table, encoding="utf-8")
