@@ -63,16 +63,6 @@ VS项目上传了 [`Generate/Generate.slnx`](Generate/Generate.slnx) 和 [`Multi
 
 可直接运行 `bash tasks/<作业目录>/run.sh`，或在项目根目录执行 `qsub tasks/<作业目录>/submit.pbs`（队列和资源语法按集群调整）。默认从 `matrices/` 读入、写到 `results/`；通用脚本也接受 `--matrices-dir`、`--results-dir`。
 
-两个 MPI 作业均启用 `--mpi-bind-core`，脚本对 Open MPI 或 Hydra 启动器使用按核心映射和绑定。按当前 PBS 配置，混合模式是 12 个 rank 各请求 12 个 OpenMP 线程、同一 rank 的线程共享该 rank 所绑核心。若要给每个线程分配独立核心，应先调整调度资源和 MPI 绑定策略；核对实际进程数、每 rank 线程数及绑定信息，再比较性能。
-
-例如，先用小样例测试 2 个 MPI 进程、每进程 1 线程（不使用 PBS 的固定 12 rank 配置）：
-
-```bash
-make mympi
-bash run_batch_calculation.sh --modes mympi --mpi-processes 2 --mpi-threads 1 \
-  --matrices-dir matrices_demo --results-dir results_demo --label mpi2 --profile
-```
-
 ## 结果文件与计时口径
 
 每次批处理新建 `results/<时间戳>-<标签>-<唯一标识>/`，其中 `runs.csv` 每次调用一行，`summary.csv` 每种模式、每个样例一行。`<模式>/logs/` 保留各次日志，`<模式>/C_<id>.txt` 只保留最后一次成功的结果。脚本检查 TXT 的维度、行列数和有限数值格式，**不做逐元素的数值正确性比较**。五次全成功才写入平均值；失败会保留状态、留空对应计时，整批返回非零状态。
@@ -117,7 +107,7 @@ bash run_batch_calculation.sh --modes mympi --mpi-processes 2 --mpi-threads 1 \
 
 分析脚本按 `Analyze/config.yaml` 的路径读取数据。默认读取 `results/<批次名>/summary.csv`，按目录名区分批次，而非 CSV 内的 `label` 或 `mode`。复现时需保留五个带阶段计时的批次目录：`serial_entire`、`serial_without_T`、`openmp12`、`mpi12`、`mpi12_omp12`。批处理新产出的目录带时间戳，需将各模式独立运行所得的 `summary.csv` 整理到对应的实验目录；`cases.py` 另需 `matrices/cases.csv`。仅克隆仓库可查看已生成的 PDF 和 TeX，不能直接重生成历史图表。
 
-在安装 Python 3.10+ 及 `pandas`、`matplotlib`、`PyYAML`、`adjustText`、`Jinja2` 的环境中，从根目录运行下列命令；它们会重写对应分析产物。中文字体由 `Analyze/config.yaml` 配置，无图形界面时可将 `MPLBACKEND` 设为 `Agg`。
+按照所需要求配置python环境后，从根目录运行下列命令，会重写对应分析产物。
 
 ```bash
 python Analyze/cases.py
@@ -129,10 +119,5 @@ python Analyze/serial_rate.py
 
 ## 文件格式
 
-- **输入 `.bin`**：文件头依次是行数、列数，随后按行存储单精度浮点元素。常用 x86-64 平台上文件头为两个 4 字节整数，元素为 4 字节 `float`，总长度为 `8 + 4×行数×列数` 字节；C++ 使用本机字节序，批处理以小端 Linux 为目标。
-- **输出 `.txt`**：第一行是行数，第二行是列数，随后每行是一行矩阵元素，以空格分隔。输出使用 C++ 流的默认浮点格式，不是无损存储；跨模式做数值比较时应设置误差容限。
-- **批量 `.csv`**：UTF-8（带 BOM），日志和结果路径相对于项目根目录。万级样例的输入和 TXT 输出都较大，提交作业前请检查磁盘容量和作业时限。
-
-## 许可证
-
-GNU General Public License 第 3 版，见 [LICENSE](LICENSE)。
+- **输入 `.bin`**：负责存储矩阵数据，考虑到大规模矩阵用文本格式存储会增加I/O负担，遂使用二进制格式。文件头依次是行数、列数，随后按行存储单精度浮点元素。
+- **输出 `.txt`**：按要求进行配置，第一行是行数，第二行是列数，随后每行是一行矩阵元素，以空格分隔。
