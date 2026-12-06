@@ -1,45 +1,44 @@
 # 矩阵乘法并行化与性能测试
 
-本项目用 C++ 实现矩阵生成、文件读写和矩阵乘法，并用同一组样例比较**串行、OpenMP、纯 MPI、MPI + OpenMP** 四种运行配置。Linux 提供 Makefile、Bash 批处理和 PBS 作业；Windows 提供 Visual Studio 工程。实验表格和图已保存在 [`Analyze/output/`](Analyze/output/)。
+本项目用 C++ 实现矩阵生成、文件读写和矩阵乘法，并用同一组样例比较**串行、OpenMP、纯 MPI、MPI + OpenMP** 四种运行配置。Linux 提供 Makefile、Bash 批处理和 PBS 作业；Windows 在 Visual Studio 下实现，遂使用VS工程。实验表格和图已保存在 [`Analyze/output/`](Analyze/output/)。
 
 ## 实现与目录
 
 输入为 `A(m×k)` 和 `B(k×n)`，输出为 `C(m×n)`。`Mat` 使用按行分配的 `float**`；当前三个乘法入口都先转置 B，使内层点积沿连续的行元素读取，计算量为 `O(mkn)`。
 
-| Linux 目标   | 源码与职责                                                                                                                                          |
+| Linux 相关文件 | 源码与功能                                                                                                                                          |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `generate` | [`Generate/Generate.cpp`](Generate/Generate.cpp)：生成一对随机矩阵，并写为 `.bin`                                                                           |
 | `serial`   | [`Multiply/Multiply_serial.cpp`](Multiply/Multiply_serial.cpp)：单线程计算                                                                           |
 | `myomp`    | [`Multiply/Multiply_omp.cpp`](Multiply/Multiply_omp.cpp)：用 OpenMP 并行计算 C 的各行                                                                   |
 | `mympi`    | [`Multiply/Multiply_mpi.cpp`](Multiply/Multiply_mpi.cpp)：rank 0 分发 A 的行块、广播转置后的 B，再回收 C 的行块并写出；各 rank 内部用 OpenMP 分配行。每 rank 设为 1 线程即纯 MPI 对照配置 |
 
-公用矩阵操作位于 [`myMat.h`](myMat.h) 与 [`myMat.cpp`](myMat.cpp)；[`tasks/`](tasks/) 存放作业入口，[`Analyze/`](Analyze/) 存放分析脚本。
+公用的矩阵结构体定义和操作位于 [`myMat.h`](myMat.h) 与 [`myMat.cpp`](myMat.cpp)；[`tasks/`](tasks/) 存放作业入口，[`Analyze/`](Analyze/) 存放分析脚本。
 
 ## 快速开始
 
 ### Linux
 
-在项目根目录操作。构建需要 GNU make 和支持 C++11 的 G++；`myomp`、`mympi` 还需要 OpenMP，`mympi` 另需含 `mpicxx` 和 `mpiexec` 的 MPI 环境。Bash 批处理需要 Bash 4+ 和常用 GNU 工具。Makefile 默认启用 `-O2`，中间产物放在 `.build/`；修改编译器或编译选项后先 `make clean` 再重建。
+项目设计的代码均需在根目录打开操作。`myomp`、`mympi` 需要 OpenMP，`mympi` 另需含 `mpicxx` 和 `mpiexec` 的 MPI 环境。在根目录下使用 `make` ，编译生成`generate`, `serial`, `myomp`, `mympi`四个可行性文件，中间产物放在 `.build/`；需要单独编译某一个或几个程序时也支持指定。此外各个可执行程序的参数约定和具体使用可见下附代码。
 
 ```bash
-make generate serial myomp  # 不需要 MPI；有 MPI 环境时可用 make 构建全部目标
-mkdir -p matrices_demo results_demo
+make
+mkdir -p matrices results # 存放矩阵和结果文件
 
-./generate --pathA matrices_demo/A_1.bin --pathB matrices_demo/B_1.bin \
+./generate --pathA matrices/A_1.bin --pathB matrices/B_1.bin \
   --heightA 8 --widthA 12 --heightB 12 --widthB 6 --min -1 --max 1
-./serial --pathA matrices_demo/A_1.bin --pathB matrices_demo/B_1.bin \
-  --pathC results_demo/C_1.txt
+./serial --pathA matrices/A_1.bin --pathB matrices/B_1.bin \
+  --pathC results/C_1.txt
 
-bash tasks/serial_cal/run.sh --matrices-dir matrices_demo --results-dir results_demo --dry-run
-bash tasks/serial_cal/run.sh --matrices-dir matrices_demo --results-dir results_demo
-bash tasks/omp_cal/run.sh --matrices-dir matrices_demo --results-dir results_demo --omp-threads 2
+bash tasks/serial_cal/run.sh --matrices-dir matrices --results-dir results --dry-run
+bash tasks/serial_cal/run.sh --matrices-dir matrices --results-dir results
 ```
 
-生成程序要求示例中的八个参数，随机值上下界为整数；矩阵元素按浮点均匀分布生成。乘法程序要求 `--pathA`、`--pathB`，省略 `--pathC` 时写入当前目录的 `C.txt`。单次运行要先创建输出文件的父目录，且 A 的列数必须等于 B 的行数。生成及乘法程序均支持单独传 `--help`；正常完成返回 `0`。
+生成程序要求示例中的八个参数；矩阵元素按浮点均匀分布生成。乘法程序要求 `--pathA`、`--pathB`，省略 `--pathC` 时写入当前目录的 `C.txt`。单次运行要先创建输出文件的父目录，且 A 的列数必须等于 B 的行数。生成及乘法程序均支持单独传 `--help`；正常完成返回 `0`。
 
 ### Windows
 
-用 Visual Studio 打开 [`Generate/Generate.slnx`](Generate/Generate.slnx) 和 [`Multiply/Multiply.slnx`](Multiply/Multiply.slnx)，建议使用 `Release | x64`。生成和乘法 `.exe` 的参数与 Linux 相同，实际路径以构建输出为准。OpenMP 工程已启用 OpenMP；MPI 工程的 x64 Debug 和 Release 也已启用 OpenMP，需要安装 MS-MPI SDK 和运行时。
+VS项目上传了 [`Generate/Generate.slnx`](Generate/Generate.slnx) 和 [`Multiply/Multiply.slnx`](Multiply/Multiply.slnx)，可以在VS打开，生成和乘法 `.exe` 的参数与 Linux 相同，实际路径也可以指定。OpenMP 工程已启用 OpenMP；MPI 工程也已启用 OpenMP，还需要安装配套runtime和MPI工具。
 
 ## 实验输入与运行方式
 
